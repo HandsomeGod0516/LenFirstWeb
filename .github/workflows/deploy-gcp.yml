@@ -1,0 +1,154 @@
+name: Deploy LenFirstWeb to GCP e2-micro
+
+# 在 GitHub Actions (ubuntu-latest, 7GB RAM, linux/amd64) 完成 Nuxt 3 + 所有 Vue 子專案打包，
+# 絕不在 1GB RAM 的 GCP e2-micro 上跑 npm run build，避免 OOM 當機。
+#
+# 需要在 GitHub Repo → Settings → Secrets and variables → Actions 設定以下 Secrets：
+#   - GCP_HOST          : GCP VM 的靜態外部 IP（例如 34.x.x.x）
+#   - GCP_USER          : GCP VM SSH 使用者名稱（例如 len）
+#   - GCP_SSH_KEY       : 專用部署 SSH 私鑰內容（完整 -----BEGIN OPENSSH PRIVATE KEY----- ...）
+#   - GCP_SSH_PORT      : (選填) SSH Port，預設 22
+#   - SUBMODULES_PAT    : (若任一 lenbot-* 子專案為 Private Repo 則必填) 具 Contents:Read 權限的 PAT
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      update_submodules:
+        description: "是否自動拉取所有子專案最新 commit (--remote)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: deploy-gcp-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout super-repo & submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_PAT || github.token }}
+
+      - name: Optionally pull latest submodule commits
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.update_submodules == 'true' }}
+        run: git submodule update --remote --merge
+
+      - name: Setup Node.js 24 (matches GCP node:24-slim)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: |
+            portal-main/package-lock.json
+            gather/package-lock.json
+
+      - name: Install subproject runtime dependencies (e.g., gather)
+        run: |
+          for dir in */ ; do
+            [ "$dir" = "portal-main/" ] && continue
+            [ -f "${dir}package.json" ] || continue
+            if node -e "const p=require('./${dir}package.json'); process.exit(p.dependencies && Object.keys(p.dependencies).length ? 0 : 1)"; then
+              echo "📦 Installing dependencies in ${dir}..."
+              (cd "$dir" && ( [ -f package-lock.json ] && npm ci || npm install ))
+            fi
+          done
+
+      - name: Install portal-main dependencies
+        working-directory: portal-main
+        run: npm ci
+
+      - name: Build Nuxt 3 + embedded Vue subprojects
+        working-directory: portal-main
+        env:
+          NODE_ENV: production
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: npm run build
+
+      - name: Verify build output & pack tarball
+        run: |
+          test -f portal-main/.output/server/index.mjs
+          test -d portal-main/.output/public/_nuxt
+          tar -czf output.tar.gz -C portal-main/.output .
+          ls -lh output.tar.gz
+
+      - name: Configure SSH key
+        env:
+          GCP_SSH_KEY: ${{ secrets.GCP_SSH_KEY }}
+          GCP_HOST: ${{ secrets.GCP_HOST }}
+          GCP_SSH_PORT: ${{ secrets.GCP_SSH_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$GCP_SSH_KEY" > ~/.ssh/gcp_deploy
+          chmod 600 ~/.ssh/gcp_deploy
+          ssh-keyscan -p "$GCP_SSH_PORT" -H "$GCP_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Upload built bundle & sync safe GCP infra files
+        env:
+          GCP_HOST: ${{ secrets.GCP_HOST }}
+          GCP_USER: ${{ secrets.GCP_USER }}
+          GCP_SSH_PORT: ${{ secrets.GCP_SSH_PORT || '22' }}
+        run: |
+          SSH_OPTS="-i ~/.ssh/gcp_deploy -p ${GCP_SSH_PORT} -o StrictHostKeyChecking=yes"
+
+          # 同步編譯結果壓縮包（僅 ~15-25MB，極省流量與磁碟）
+          scp -i ~/.ssh/gcp_deploy -P "$GCP_SSH_PORT" output.tar.gz \
+            "${GCP_USER}@${GCP_HOST}:/opt/lenbot/app/output.tar.gz"
+
+          # 同步 docker-compose / mysql / nginx templates / scripts（絕不覆蓋 .env、資料、SSL 憑證或現有 default.conf）
+          rsync -avz -e "ssh ${SSH_OPTS}" \
+            gcp/docker-compose.yml \
+            gcp/.env.gcp.example \
+            "${GCP_USER}@${GCP_HOST}:/opt/lenbot/"
+          rsync -avz -e "ssh ${SSH_OPTS}" gcp/mysql/ "${GCP_USER}@${GCP_HOST}:/opt/lenbot/mysql/"
+          rsync -avz -e "ssh ${SSH_OPTS}" gcp/nginx/templates/ "${GCP_USER}@${GCP_HOST}:/opt/lenbot/nginx/templates/"
+          rsync -avz -e "ssh ${SSH_OPTS}" gcp/scripts/ "${GCP_USER}@${GCP_HOST}:/opt/lenbot/scripts/"
+
+      - name: Swap .output & restart portal-main container on GCP
+        env:
+          GCP_HOST: ${{ secrets.GCP_HOST }}
+          GCP_USER: ${{ secrets.GCP_USER }}
+          GCP_SSH_PORT: ${{ secrets.GCP_SSH_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/gcp_deploy -p "$GCP_SSH_PORT" "${GCP_USER}@${GCP_HOST}" 'bash -s' <<'EOF'
+            set -euo pipefail
+            cd /opt/lenbot
+
+            chmod +x scripts/*.sh
+            rm -rf app/.output.next
+            mkdir -p app/.output.next app/.output app/data/uploads
+            tar -xzf app/output.tar.gz -C app/.output.next
+
+            # 用 rsync --delete 原地更新，保持目錄 inode 不變，讓已掛載的 nginx 與 portal-main 都能正確讀取
+            rsync -a --delete app/.output.next/ app/.output/
+            rm -rf app/.output.next app/output.tar.gz
+
+            # 確保服務啟動並重啟 portal-main 載入新版程式碼
+            docker compose up -d mysql adminer portal-main nginx
+            docker compose restart portal-main
+
+            # 等待 Nuxt 啟動並執行健康檢查
+            for i in $(seq 1 20); do
+              if docker compose exec -T portal-main node -e "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))" 2>/dev/null; then
+                echo "✅ portal-main 健康檢查通過！"
+                exit 0
+              fi
+              sleep 2
+            done
+
+            echo "❌ portal-main 健康檢查失敗，印出最近 log："
+            docker compose logs --tail=50 portal-main
+            exit 1
+          EOF

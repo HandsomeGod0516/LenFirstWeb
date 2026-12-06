@@ -1,0 +1,132 @@
+# ==============================================================================
+# LenFirstWeb GCP e2-micro (1GB RAM + 2GB Swap) 專用 Docker Compose 設定檔
+#
+# 架構說明：
+#   Internet (80/443)
+#     └─► nginx (nginx:alpine, ~15MB)
+#           ├─► /_nuxt/*   直出 Vue/Nuxt 編譯後靜態資產 (gzip + 長快取)
+#           ├─► /*         反向代理至 portal-main:3000 (Nuxt 3 SSR + API, ~85MB)
+#           ├─► /db-admin/ (可選，預設關閉) 經 Nginx Basic Auth 導向 adminer:8080
+#           └─► /.well-known/acme-challenge/ 供 Let's Encrypt 憑證驗證
+#   portal-main (node:24-slim) ──► mysql:3306 (Docker 內部網路，不對外暴露)
+#   adminer     (adminer)      ──► 僅綁 127.0.0.1:8080 (走 SSH Tunnel 安全連線)
+#   mysql       (mysql:8.0)    ──► 僅綁 127.0.0.1:3306 + my.cnf 低記憶體調校 (~180MB)
+#
+# 總常駐記憶體預估：~300-480MB（含 OS），遠低於 1GB RAM + 2GB Swap 上限。
+# 注意：本檔案專供 GCP (linux/amd64) 使用，不影響原本 Mac 本機的 infra-docker/。
+# ==============================================================================
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: lenbot-mysql
+    restart: unless-stopped
+    mem_limit: 384m
+    memswap_limit: 768m
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?請在 .env 設定 MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-lenbot_db}
+      TZ: Asia/Taipei
+    volumes:
+      # bind-mount 保護資料：docker system prune --volumes 永遠不會刪到 ./data/mysql
+      - ./data/mysql:/var/lib/mysql
+      - ./mysql/my.cnf:/etc/mysql/conf.d/e2-micro.cnf:ro
+    # 嚴禁綁 0.0.0.0！只綁定主機 loopback，需管理時透過 SSH Tunnel 連入
+    ports:
+      - "127.0.0.1:3306:3306"
+    networks:
+      - lenbot-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  adminer:
+    image: adminer:latest
+    container_name: lenbot-adminer
+    restart: unless-stopped
+    mem_limit: 96m
+    memswap_limit: 192m
+    environment:
+      ADMINER_DEFAULT_SERVER: mysql
+      ADMINER_DESIGN: nette
+    # 嚴禁直接對外暴露！預設只綁 loopback，請用 SSH Tunnel：
+    #   ssh -L 8080:127.0.0.1:8080 <gcp-user>@<gcp-ip>
+    # 或執行 ./scripts/03-setup-adminer-auth.sh 改由 Nginx Basic Auth 加密開放
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - lenbot-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  portal-main:
+    # 使用 glibc 基底 (debian slim) 以相容 GitHub Actions ubuntu-latest 打包的 sharp 原生套件
+    image: node:24-slim
+    container_name: lenbot-portal-main
+    restart: unless-stopped
+    mem_limit: 300m
+    memswap_limit: 600m
+    working_dir: /app
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      NITRO_HOST: 0.0.0.0
+      NITRO_PORT: 3000
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_USER: ${DB_USER:-root}
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      DB_NAME: ${MYSQL_DATABASE:-lenbot_db}
+      NODE_OPTIONS: "--max-old-space-size=256"
+      TZ: Asia/Taipei
+    volumes:
+      # 由 GitHub Actions 編譯完成後同步上來，e2-micro 上完全不跑 npm run build
+      - ./app/.output:/app/.output:ro
+      # 圖片上傳與 Gather 頭像/家具資產持久化目錄（對應 images.ts / gather.ts 的 ../../data/uploads）
+      - ./app/data/uploads:/app/data/uploads
+    command: ["node", "/app/.output/server/index.mjs"]
+    networks:
+      - lenbot-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  nginx:
+    image: nginx:alpine
+    container_name: lenbot-nginx
+    restart: unless-stopped
+    mem_limit: 64m
+    memswap_limit: 128m
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/auth:/etc/nginx/auth:ro
+      - ./app/.output/public:/var/www/lenbot-public:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+      - ./certbot/www:/var/www/certbot:ro
+    networks:
+      - lenbot-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  # 隨選執行的 Certbot 容器（平常不常駐、不吃記憶體）
+  certbot:
+    image: certbot/certbot:latest
+    container_name: lenbot-certbot
+    profiles: ["certbot"]
+    volumes:
+      - ./certbot/conf:/etc/letsencrypt
+      - ./certbot/www:/var/www/certbot
+
+networks:
+  lenbot-network:
+    name: lenbot-network
+    driver: bridge

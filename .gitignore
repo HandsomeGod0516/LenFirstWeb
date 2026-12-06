@@ -8,3 +8,13 @@
 .env
 .env.*
 !.env.example
+!gcp/.env.gcp.example
+
+# GCP runtime data, SSL certs, Basic Auth & local migration dumps (never commit!)
+gcp/.env
+gcp/data/
+gcp/backups/
+gcp/certbot/
+gcp/app/
+gcp/nginx/auth/
+gcp/migration-bundle/
