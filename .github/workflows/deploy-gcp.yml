@@ -129,10 +129,13 @@ jobs:
             chmod +x scripts/*.sh
             rm -rf app/.output.next
             mkdir -p app/.output.next app/.output app/data/uploads
+            if [ -e app/.output/public ] && [ ! -w app/.output/public ]; then
+              sudo chown -R "$(id -u):$(id -g)" app/.output
+            fi
             tar -xzf app/output.tar.gz -C app/.output.next
 
             # 用 rsync --delete 原地更新，保持目錄 inode 不變，讓已掛載的 nginx 與 portal-main 都能正確讀取
-            rsync -a --delete app/.output.next/ app/.output/
+            rsync -rlD --delete app/.output.next/ app/.output/
             rm -rf app/.output.next app/output.tar.gz
 
             # 確保服務啟動並重啟 portal-main 載入新版程式碼

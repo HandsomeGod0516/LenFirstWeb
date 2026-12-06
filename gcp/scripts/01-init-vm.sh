@@ -119,7 +119,7 @@ echo "=========================================="
 echo "📁 [5/5] 建立部署目錄結構：${APP_ROOT}"
 echo "=========================================="
 mkdir -p \
-  "${APP_ROOT}/app/.output" \
+  "${APP_ROOT}/app/.output/public" \
   "${APP_ROOT}/app/data/uploads" \
   "${APP_ROOT}/data/mysql" \
   "${APP_ROOT}/backups" \
