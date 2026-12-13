@@ -53,6 +53,7 @@ jobs:
           cache-dependency-path: |
             portal-main/package-lock.json
             gather/package-lock.json
+            cycling/package-lock.json
 
       - name: Install subproject runtime dependencies (e.g., gather)
         run: |

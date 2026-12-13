@@ -19,3 +19,6 @@
 [submodule "gather"]
 	path = gather
 	url = https://github.com/HandsomeGod0516/lenbot-gather.git
+[submodule "cycling"]
+	path = cycling
+	url = https://github.com/HandsomeGod0516/lenbot-cycling.git
