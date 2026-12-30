@@ -84,6 +84,12 @@ jobs:
           tar -czf output.tar.gz -C portal-main/.output .
           ls -lh output.tar.gz
 
+      - name: Pack gather-ws server bundle (zero build on e2-micro)
+        run: |
+          (cd gather/server && npm ci --omit=dev)
+          tar -czf gather-ws.tar.gz -C gather/server index.js package.json package-lock.json node_modules
+          ls -lh gather-ws.tar.gz
+
       - name: Configure SSH key
         env:
           GCP_SSH_KEY: ${{ secrets.GCP_SSH_KEY }}
@@ -107,6 +113,8 @@ jobs:
           # 同步編譯結果壓縮包（僅 ~15-25MB，極省流量與磁碟）
           scp -i ~/.ssh/gcp_deploy -P "$GCP_SSH_PORT" output.tar.gz \
             "${GCP_USER}@${GCP_HOST}:/opt/lenbot/app/output.tar.gz"
+          scp -i ~/.ssh/gcp_deploy -P "$GCP_SSH_PORT" gather-ws.tar.gz \
+            "${GCP_USER}@${GCP_HOST}:/opt/lenbot/gather-ws.tar.gz"
 
           # 同步 docker-compose / mysql / nginx templates / scripts（絕不覆蓋 .env、資料、SSL 憑證或現有 default.conf）
           rsync -avz -e "ssh ${SSH_OPTS}" \
@@ -140,21 +148,58 @@ jobs:
             rsync -rlD --delete app/.output.next/ app/.output/
             rm -rf app/.output.next app/output.tar.gz
 
-            # 確保服務啟動、安全套用增量 DB migration（先熱備份、防破壞性 SQL、單次追蹤）再重啟 portal-main
-            docker compose up -d mysql adminer portal-main nginx
-            ./scripts/run-migrations.sh /opt/lenbot/migrations
-            docker compose restart portal-main
+            # 更新 gather-ws（原地替換，保持掛載目錄 inode 不變）
+            rm -rf gather-ws.next
+            mkdir -p gather-ws.next gather-ws
+            tar -xzf gather-ws.tar.gz -C gather-ws.next
+            rsync -rlD --delete gather-ws.next/ gather-ws/
+            rm -rf gather-ws.next gather-ws.tar.gz
 
-            # 等待 Nuxt 啟動並執行健康檢查
+            # 確保服務啟動、安全套用增量 DB migration（先熱備份、防破壞性 SQL、單次追蹤）再重啟服務
+            docker compose up -d mysql adminer portal-main gather-ws nginx
+            ./scripts/run-migrations.sh /opt/lenbot/migrations
+            docker compose restart portal-main gather-ws
+
+            # 若正式站已啟用 SSL 且 default.conf 還沒包含最新模板規則（如 /gather-ws），安全套用並驗證 nginx -t
+            if [ -f nginx/conf.d/default.conf ] && grep -q 'ssl_certificate' nginx/conf.d/default.conf; then
+              if ! cmp -s nginx/templates/lenbotai.https.conf nginx/conf.d/default.conf; then
+                cp nginx/conf.d/default.conf /tmp/lenbot-default.conf.bak
+                cp nginx/templates/lenbotai.https.conf nginx/conf.d/default.conf
+                if docker compose exec -T nginx nginx -t; then
+                  rm -f /tmp/lenbot-default.conf.bak
+                  docker compose exec -T nginx nginx -s reload
+                  echo "✅ Nginx HTTPS 設定已同步並重載！"
+                else
+                  mv /tmp/lenbot-default.conf.bak nginx/conf.d/default.conf
+                  echo "❌ Nginx 新設定驗證失敗，已自動還原舊設定！"
+                  exit 1
+                fi
+              fi
+            fi
+
+            # 等待 Nuxt 與 gather-ws 啟動並執行健康檢查
             for i in $(seq 1 20); do
               if docker compose exec -T portal-main node -e "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))" 2>/dev/null; then
                 echo "✅ portal-main 健康檢查通過！"
+                break
+              fi
+              if [ "$i" -eq 20 ]; then
+                echo "❌ portal-main 健康檢查失敗，印出最近 log："
+                docker compose logs --tail=50 portal-main
+                exit 1
+              fi
+              sleep 2
+            done
+
+            for i in $(seq 1 15); do
+              if docker compose exec -T gather-ws node -e "fetch('http://127.0.0.1:3101/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" 2>/dev/null; then
+                echo "✅ gather-ws 健康檢查通過！"
                 exit 0
               fi
               sleep 2
             done
 
-            echo "❌ portal-main 健康檢查失敗，印出最近 log："
-            docker compose logs --tail=50 portal-main
+            echo "❌ gather-ws 健康檢查失敗，印出最近 log："
+            docker compose logs --tail=50 gather-ws
             exit 1
           EOF

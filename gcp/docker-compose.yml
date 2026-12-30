@@ -4,8 +4,9 @@
 # 架構說明：
 #   Internet (80/443)
 #     └─► nginx (nginx:alpine, ~15MB)
-#           ├─► /_nuxt/*   直出 Vue/Nuxt 編譯後靜態資產 (gzip + 長快取)
-#           ├─► /*         反向代理至 portal-main:3000 (Nuxt 3 SSR + API, ~85MB)
+#           ├─► /_nuxt/*    直出 Vue/Nuxt 編譯後靜態資產 (gzip + 長快取)
+#           ├─► /gather-ws  WebSocket 反向代理至 gather-ws:3101 (Socket.IO, ~35MB)
+#           ├─► /*          反向代理至 portal-main:3000 (Nuxt 3 SSR + API, ~85MB)
 #           ├─► /db-admin/ (可選，預設關閉) 經 Nginx Basic Auth 導向 adminer:8080
 #           └─► /.well-known/acme-challenge/ 供 Let's Encrypt 憑證驗證
 #   portal-main (node:24-slim) ──► mysql:3306 (Docker 內部網路，不對外暴露)
@@ -95,6 +96,28 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+
+  gather-ws:
+    image: node:22-alpine
+    container_name: lenbot-gather-ws
+    restart: unless-stopped
+    mem_limit: 96m
+    memswap_limit: 192m
+    working_dir: /app
+    environment:
+      NODE_ENV: production
+      GATHER_WS_PORT: 3101
+      PORTAL_API: http://portal-main:3000
+      PUBLIC_ORIGIN: https://lenbotai.com
+      NODE_OPTIONS: "--max-old-space-size=64"
+      TZ: Asia/Taipei
+    volumes:
+      - ./gather-ws:/app:ro
+    command: ["node", "/app/index.js"]
+    networks:
+      - lenbot-network
+    depends_on:
+      - portal-main
 
   nginx:
     image: nginx:alpine
