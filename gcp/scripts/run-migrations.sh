@@ -44,9 +44,14 @@ for f in "${FILES[@]}"; do
   fi
 done
 
-mysql_exec() {
-  docker exec -i "${CONTAINER}" sh -c \
+mysql_query() {
+  docker exec "${CONTAINER}" sh -c \
     'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 --batch --skip-column-names -uroot "${MYSQL_DATABASE:-lenbot_db}" "$@"' -- "$@"
+}
+
+mysql_stdin() {
+  docker exec -i "${CONTAINER}" sh -c \
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 --batch --skip-column-names -uroot "${MYSQL_DATABASE:-lenbot_db}"'
 }
 
 # 等待 MySQL 容器就緒
@@ -62,7 +67,7 @@ for i in $(seq 1 20); do
 done
 
 # 建立追蹤表（冪等、不影響既有資料表）
-mysql_exec <<'SQL'
+mysql_stdin <<'SQL'
 SET NAMES utf8mb4;
 CREATE TABLE IF NOT EXISTS schema_migrations (
   filename VARCHAR(255) PRIMARY KEY,
@@ -73,7 +78,7 @@ SQL
 # 找出尚未套用的 migration
 PENDING=()
 for f in "${FILES[@]}"; do
-  applied="$(mysql_exec -e "SELECT COUNT(*) FROM schema_migrations WHERE filename='${f}';")"
+  applied="$(mysql_query -e "SELECT COUNT(*) FROM schema_migrations WHERE filename='${f}';")"
   if [ "${applied}" = "0" ]; then
     PENDING+=("${f}")
   fi
@@ -119,8 +124,8 @@ fi
 for f in "${PENDING[@]}"; do
   path="${MIGRATIONS_DIR}/${f}"
   echo "➡️  套用 migration：${f}"
-  mysql_exec < "${path}"
-  mysql_exec -e "INSERT INTO schema_migrations (filename) VALUES ('${f}');"
+  mysql_stdin < "${path}"
+  mysql_query -e "INSERT INTO schema_migrations (filename) VALUES ('${f}');"
   echo "✅ 已完成：${f}"
 done
 

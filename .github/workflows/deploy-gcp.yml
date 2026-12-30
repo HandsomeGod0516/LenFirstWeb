@@ -156,9 +156,9 @@ jobs:
             rm -rf gather-ws.next gather-ws.tar.gz
 
             # 確保服務啟動、安全套用增量 DB migration（先熱備份、防破壞性 SQL、單次追蹤）再重啟服務
-            docker compose up -d mysql adminer portal-main gather-ws nginx
-            ./scripts/run-migrations.sh /opt/lenbot/migrations
-            docker compose restart portal-main gather-ws
+            docker compose up -d mysql adminer portal-main gather-ws nginx </dev/null
+            ./scripts/run-migrations.sh /opt/lenbot/migrations </dev/null
+            docker compose restart portal-main gather-ws </dev/null
 
             # 若正式站已啟用 SSL 且 default.conf 還沒包含最新模板規則（如 /gather-ws），安全套用並驗證 nginx -t
             if [ -f nginx/conf.d/default.conf ] && grep -q 'ssl_certificate' nginx/conf.d/default.conf; then
