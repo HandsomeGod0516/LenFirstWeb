@@ -19,6 +19,9 @@ LenFirstWeb/                ← super-repo (這個 repo)
 ├── dudu/                   → 子專案：placeholder (/projects/dudu)
 ├── fitness/                → 子專案：健身紀錄 (/projects/fitness)
 ├── wishlist/               → 子專案：願望清單 (/projects/wishlist)
+├── gather/                 → 子專案：虛擬辦公室 (/projects/gather)
+├── cycling/                → 子專案：騎車紀錄 (/projects/cycling)
+├── boardgame/              → 子專案：派對桌遊館 (/projects/boardgame，公開邀請頁 /boardgame/r/<房號>)
 └── infra-docker/           → MySQL 8 + Nginx + cloudflared 設定
 ```
 
@@ -29,6 +32,9 @@ LenFirstWeb/                ← super-repo (這個 repo)
 | `dudu`         | [`lenbot-dudu`](https://github.com/HandsomeGod0516/lenbot-dudu) |
 | `fitness`      | [`lenbot-fitness`](https://github.com/HandsomeGod0516/lenbot-fitness) |
 | `wishlist`     | [`lenbot-wishlist`](https://github.com/HandsomeGod0516/lenbot-wishlist) |
+| `gather`       | [`lenbot-gather`](https://github.com/HandsomeGod0516/lenbot-gather) |
+| `cycling`      | [`lenbot-cycling`](https://github.com/HandsomeGod0516/lenbot-cycling) |
+| `boardgame`    | [`lenbot-boardgame`](https://github.com/HandsomeGod0516/lenbot-boardgame) |
 | `infra-docker` | [`lenbot-infra`](https://github.com/HandsomeGod0516/lenbot-infra) |
 
 子專案約定俗成放 `App.vue`，被 `portal-main/composables/useProjectComponents.ts` 用 `import.meta.glob('../../*/App.vue')` 自動掃進來，掛在 `/projects/<slug>` 路由下。
