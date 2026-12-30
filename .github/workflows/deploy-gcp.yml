@@ -116,6 +116,7 @@ jobs:
           rsync -avz -e "ssh ${SSH_OPTS}" gcp/mysql/ "${GCP_USER}@${GCP_HOST}:/opt/lenbot/mysql/"
           rsync -avz -e "ssh ${SSH_OPTS}" gcp/nginx/templates/ "${GCP_USER}@${GCP_HOST}:/opt/lenbot/nginx/templates/"
           rsync -avz -e "ssh ${SSH_OPTS}" gcp/scripts/ "${GCP_USER}@${GCP_HOST}:/opt/lenbot/scripts/"
+          rsync -avz --delete -e "ssh ${SSH_OPTS}" portal-main/db/migrations/ "${GCP_USER}@${GCP_HOST}:/opt/lenbot/migrations/"
 
       - name: Swap .output & restart portal-main container on GCP
         env:
@@ -139,8 +140,9 @@ jobs:
             rsync -rlD --delete app/.output.next/ app/.output/
             rm -rf app/.output.next app/output.tar.gz
 
-            # 確保服務啟動並重啟 portal-main 載入新版程式碼
+            # 確保服務啟動、安全套用增量 DB migration（先熱備份、防破壞性 SQL、單次追蹤）再重啟 portal-main
             docker compose up -d mysql adminer portal-main nginx
+            ./scripts/run-migrations.sh /opt/lenbot/migrations
             docker compose restart portal-main
 
             # 等待 Nuxt 啟動並執行健康檢查
